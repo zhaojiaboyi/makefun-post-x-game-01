@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>One-Prompt Snake</title>
+<style>
+  :root {
+    --bg: #101418;
+    --panel: #171d24;
+    --grid: #1e262f;
+    --snake: #3ddc84;
+    --snake-head: #8dffbe;
+    --food: #e91e63;
+    --text: #e8eef4;
+    --dim: #8a97a5;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 16px;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+  h1 { font-size: 22px; letter-spacing: 2px; }
+  h1 .accent { color: var(--food); }
+  .hud {
+    width: min(92vw, 440px);
+    display: flex;
+    justify-content: space-between;
+    font-size: 15px;
+    color: var(--dim);
+  }
+  .hud b { color: var(--text); font-weight: 700; }
+  .stage {
+    position: relative;
+    width: min(92vw, 440px);
+    aspect-ratio: 1 / 1;
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: var(--panel);
+    border: 2px solid var(--grid);
+    border-radius: 10px;
+  }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: rgba(16, 20, 24, 0.82);
+    border-radius: 10px;
+    text-align: center;
+    padding: 16px;
+  }
+  .overlay.hidden { display: none; }
+  .overlay .big { font-size: 26px; font-weight: 700; }
+  .overlay .sub { color: var(--dim); font-size: 14px; line-height: 1.5; }
+  button {
+    font: inherit;
+    font-size: 16px;
+    font-weight: 700;
+    color: #101418;
+    background: var(--snake);
+    border: none;
+    border-radius: 8px;
+    padding: 10px 22px;
+    cursor: pointer;
+  }
+  button:active { transform: translateY(1px); }
+  .pad {
+    display: grid;
+    grid-template-columns: repeat(3, 64px);
+    grid-template-rows: repeat(2, 52px);
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .pad button {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--grid);
+    font-size: 20px;
+    padding: 0;
+  }
+  .pad .up { grid-column: 2; grid-row: 1; }
+  .pad .left { grid-column: 1; grid-row: 2; }
+  .pad .down { grid-column: 2; grid-row: 2; }
+  .pad .right { grid-column: 3; grid-row: 2; }
+  .hint { color: var(--dim); font-size: 12px; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>ONE-PROMPT <span class="accent">SNAKE</span></h1>
+  <div class="hud">
+    <span>SCORE <b id="score">0</b></span>
+    <span>BEST <b id="best">0</b></span>
+  </div>
+  <div class="stage">
+    <canvas id="game" width="400" height="400"></canvas>
+    <div class="overlay" id="overlay">
+      <div class="big" id="overlayTitle">Ready?</div>
+      <div class="sub" id="overlaySub">Eat the pink squares. Don't bite yourself.<br>Arrow keys / WASD / buttons.</div>
+      <button id="startBtn">Play</button>
+    </div>
+  </div>
+  <div class="pad">
+    <button class="up" data-dir="up" aria-label="Up">&#9650;</button>
+    <button class="left" data-dir="left" aria-label="Left">&#9664;</button>
+    <button class="down" data-dir="down" aria-label="Down">&#9660;</button>
+    <button class="right" data-dir="right" aria-label="Right">&#9654;</button>
+  </div>
+  <p class="hint">Built by an AI agent from one prompt. Space = pause.</p>
+
+<script>
+"use strict";
+
+// ---- Board setup -----------------------------------------------------------
+const COLS = 20;
+const ROWS = 20;
+const CELL = 20; // canvas is 400x400
+const START_SPEED = 150; // ms per step
+const MIN_SPEED = 60;
+const SPEED_STEP = 4; // ms faster per food eaten
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const scoreEl = document.getElementById("score");
+const bestEl = document.getElementById("best");
+const overlay = document.getElementById("overlay");
+const overlayTitle = document.getElementById("overlayTitle");
+const overlaySub = document.getElementById("overlaySub");
+const startBtn = document.getElementById("startBtn");
+
+const DIRS = {
+  up:    { x: 0, y: -1 },
+  down:  { x: 0, y: 1 },
+  left:  { x: -1, y: 0 },
+  right: { x: 1, y: 0 }
+};
+const OPPOSITE = { up: "down", down: "up", left: "right", right: "left" };
+
+let snake, dir, pendingDir, food, score, speed, timer, running, paused;
+let best = Number(localStorage.getItem("one-prompt-snake-best") || 0);
+bestEl.textContent = best;
+
+// ---- Game state ------------------------------------------------------------
+function reset() {
+  snake = [
+    { x: 9, y: 10 },
+    { x: 8, y: 10 },
+    { x: 7, y: 10 }
+  ];
+  dir = "right";
+  pendingDir = "right";
+  score = 0;
+  speed = START_SPEED;
+  scoreEl.textContent = "0";
+  placeFood();
+}
+
+function placeFood() {
+  while (true) {
+    const candidate = {
+      x: Math.floor(Math.random() * COLS),
+      y: Math.floor(Math.random() * ROWS)
+    };
+    if (!snake.some(s => s.x === candidate.x && s.y === candidate.y)) {
+      food = candidate;
+      return;
+    }
+  }
+}
+
+function step() {
+  dir = pendingDir;
+  const head = { x: snake[0].x + DIRS[dir].x, y: snake[0].y + DIRS[dir].y };
+
+  const hitWall = head.x < 0 || head.y < 0 || head.x >= COLS || head.y >= ROWS;
+  const hitSelf = snake.some(s => s.x === head.x && s.y === head.y);
+  if (hitWall || hitSelf) {
+    gameOver();
+    return;
+  }
+
+  snake.unshift(head);
+  if (head.x === food.x && head.y === food.y) {
+    score += 10;
+    scoreEl.textContent = score;
+    speed = Math.max(MIN_SPEED, speed - SPEED_STEP);
+    restartTimer();
+    placeFood();
+  } else {
+    snake.pop();
+  }
+  draw();
+}
+
+// ---- Rendering -------------------------------------------------------------
+function draw() {
+  ctx.fillStyle = "#171d24";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.strokeStyle = "#1e262f";
+  ctx.lineWidth = 1;
+  for (let i = 1; i < COLS; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * CELL, 0);
+    ctx.lineTo(i * CELL, canvas.height);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, i * CELL);
+    ctx.lineTo(canvas.width, i * CELL);
+    ctx.stroke();
+  }
+
+  // Food
+  ctx.fillStyle = "#e91e63";
+  roundRect(food.x * CELL + 2, food.y * CELL + 2, CELL - 4, CELL - 4, 4);
+  ctx.fill();
+
+  // Snake, tail to head so the head draws on top
+  for (let i = snake.length - 1; i >= 0; i--) {
+    const seg = snake[i];
+    ctx.fillStyle = i === 0 ? "#8dffbe" : "#3ddc84";
+    roundRect(seg.x * CELL + 1, seg.y * CELL + 1, CELL - 2, CELL - 2, 5);
+    ctx.fill();
+  }
+
+  // Eyes on the head, looking the way it moves
+  const h = snake[0];
+  const cx = h.x * CELL + CELL / 2;
+  const cy = h.y * CELL + CELL / 2;
+  const d = DIRS[dir];
+  const px = -d.y, py = d.x; // perpendicular
+  ctx.fillStyle = "#101418";
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(cx + d.x * 3 + px * 4 * side, cy + d.y * 3 + py * 4 * side, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ---- Flow ------------------------------------------------------------------
+function restartTimer() {
+  clearInterval(timer);
+  if (running && !paused) timer = setInterval(step, speed);
+}
+
+function start() {
+  reset();
+  running = true;
+  paused = false;
+  overlay.classList.add("hidden");
+  draw();
+  restartTimer();
+}
+
+function gameOver() {
+  running = false;
+  clearInterval(timer);
+  if (score > best) {
+    best = score;
+    localStorage.setItem("one-prompt-snake-best", best);
+    bestEl.textContent = best;
+  }
+  overlayTitle.textContent = "Game over";
+  overlaySub.innerHTML = "Score: <b>" + score + "</b>" + (score >= best && score > 0 ? " — new best!" : "") + "<br>One more run?";
+  startBtn.textContent = "Play again";
+  overlay.classList.remove("hidden");
+}
+
+function setDirection(next) {
+  if (!running || paused) return;
+  if (OPPOSITE[dir] !== next) pendingDir = next;
+}
+
+function togglePause() {
+  if (!running) return;
+  paused = !paused;
+  if (paused) {
+    clearInterval(timer);
+    overlayTitle.textContent = "Paused";
+    overlaySub.textContent = "Press Space or tap Play to keep going.";
+    startBtn.textContent = "Resume";
+    overlay.classList.remove("hidden");
+  } else {
+    overlay.classList.add("hidden");
+    restartTimer();
+  }
+}
+
+// ---- Input -----------------------------------------------------------------
+const KEY_DIRS = {
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  w: "up", s: "down", a: "left", d: "right",
+  W: "up", S: "down", A: "left", D: "right"
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === " ") {
+    e.preventDefault();
+    if (running) togglePause(); else start();
+    return;
+  }
+  const next = KEY_DIRS[e.key];
+  if (next) {
+    e.preventDefault();
+    if (!running) start();
+    setDirection(next);
+  }
+});
+
+document.querySelectorAll(".pad button").forEach((btn) => {
+  btn.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    if (!running) start();
+    setDirection(btn.dataset.dir);
+  });
+});
+
+let touchStart = null;
+canvas.addEventListener("touchstart", (e) => {
+  touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+}, { passive: true });
+canvas.addEventListener("touchend", (e) => {
+  if (!touchStart) return;
+  const dx = e.changedTouches[0].clientX - touchStart.x;
+  const dy = e.changedTouches[0].clientY - touchStart.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) > 24) {
+    if (!running) start();
+    setDirection(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up"));
+  }
+  touchStart = null;
+}, { passive: true });
+
+startBtn.addEventListener("click", () => {
+  if (running && paused) togglePause(); else start();
+});
+
+// First paint behind the overlay
+reset();
+draw();
+</script>
+</body>
+</html>
